@@ -1,3 +1,6 @@
+local vanilla_stakes = {"stake_white", "stake_red", "stake_green", "stake_black",
+    "stake_blue", "stake_purple", "stake_orange", "stake_gold"}
+
 G.FUNCS.AP_unlock_stake = function(stake_name, notify)
     for k, v in ipairs(G.P_CENTER_POOLS.Stake) do
         if (v.name == stake_name) then
@@ -12,23 +15,12 @@ G.FUNCS.AP_unlock_stake = function(stake_name, notify)
 end
 
 G.FUNCS.AP_unlock_stake_per_deck = function(stake_key, deck_key, notify)
-    for k, v in ipairs(G.P_CENTER_POOLS.Stake) do
-        if stake_key == nil then
-            sendDebugMessage("stake_key is nil, this is bad!")
-        end
-		
-        -- check for existence of the deck_usage to avoid crashes when the key is blank
-        if (v.key == stake_key) and G.PROFILES[G.AP.profile_Id].deck_usage[deck_key] then
-
-            G.PROFILES[G.AP.profile_Id].deck_stake[deck_key][k] = true
-
-            if G.AP.StakesInit then
-                if notify then notify_alert(stake_key .. deck_key, 'BackStake') end
-            end
-
-        end
-    end
-
+    local i = G.AP.stake_index_for_key(stake_key)
+    local profile = G.PROFILES[G.AP.profile_Id]
+    local stakes = profile.deck_stake and profile.deck_stake[deck_key]
+    if not i or not stakes or stakes[i] then return end
+    stakes[i] = true
+    if notify then notify_alert(stake_key .. deck_key, 'BackStake') end
 end
 
 -- handle stakes
@@ -213,19 +205,13 @@ function init_AP_stakes()
 
 	-- Replace the built-in definitions with injected counterparts, but preserve
 	-- the canonical eight-level chain independently of SMODS' key prefixing.
-	local vanilla_stakes = {
-		"stake_white",
-		"stake_red",
-		"stake_green",
-		"stake_black",
-		"stake_blue",
-		"stake_purple",
-		"stake_orange",
-		"stake_gold"}
 	for id, key in ipairs(vanilla_stakes) do
 		local injected = G.P_STAKES[key] or G.P_CENTERS[key]
 		if injected then
-			_defaul_stakes[id] = injected
+            -- Keep AP's order and item locks off Steamodded's shared objects.
+            local copy = {}
+            for field, value in pairs(injected) do copy[field] = value end
+            _defaul_stakes[id] = setmetatable(copy, getmetatable(injected))
 		end
 		_defaul_stakes[id].key = key
 		_defaul_stakes[id].original_key = vanilla_stakes[id]:sub(7)
@@ -237,7 +223,7 @@ function init_AP_stakes()
     -- create a copy of included stake list
     local _stake_list = {}
     for i = 1, #G.AP.slot_data.included_stakes, 1 do
-        _stake_list[i] = G.AP.slot_data.included_stakes[i]
+        _stake_list[i] = tonumber(G.AP.slot_data.included_stakes[i])
     end
 
     -- insert unused stakes at the end of the list
@@ -259,12 +245,10 @@ function init_AP_stakes()
 		stake.order = i
 		stake.stake_level = stake_level
 		stake.set = "Stake"
-		stake.unlocked = stake.key == "stake_white" or
-            G.PROFILES[G.AP.profile_Id].stake_unlocks[stake_level]
+        -- Item unlocks are saved by slot position, just like deck_stake.
+        stake.unlocked = G.PROFILES[G.AP.profile_Id].stake_unlocks[i] == true
 
-        -- Keep the SMODS lookup and object registry synchronized with the AP pool.
         G.P_STAKES[stake.key] = stake
-        if SMODS.Stakes then SMODS.Stakes[stake.key] = stake end
 
         -- Keep unlocked_stake compatible with SMODS while retaining AP ordering.
         stake.unlocked_stake = i < #G.AP.slot_data.included_stakes and
@@ -303,57 +287,47 @@ SMODS.Stake.inject_class = function(self)
         G.AP.StakesInit = false
     end
     SMODSstake_inject_classRef(self)
+    -- Newer Steamodded rebuilds the stake pool/stake_level on reinject, undoing
+    -- AP's reorder (included stake ends up mislabeled -> invalid LocationScouts -> server kick).
+    if isAPProfileLoaded() and G.AP.slot_data and G.AP.slot_data.included_stakes and
+        G.PROFILES[G.AP.profile_Id] and G.PROFILES[G.AP.profile_Id].stake_unlocks then
+        init_AP_stakes()
+    end
 end
 
-function check_stake_unlock(_stake, _deck_key)
-    -- [Mode 0] all unlocked mode
-    if tonumber(G.AP.slot_data.stake_unlock_mode) == G.AP.stake_unlock_modes.unlocked then
-        return true
+function G.AP.stake_key(i)
+    return vanilla_stakes[tonumber(G.AP.slot_data.included_stakes[i])]
+end
+
+function G.AP.stake_index_for_key(key)
+    for i in ipairs(G.AP.slot_data.included_stakes) do
+        if G.AP.stake_key(i) == key then return i end
     end
+end
 
-    -- [Mode 1/2] linear progression (vanilla/linear)
-    -- (beating a stake unlocks the next one in the list)
-    -- (per deck)
-    if tonumber(G.AP.slot_data.stake_unlock_mode) == G.AP.stake_unlock_modes.vanilla or
-        tonumber(G.AP.slot_data.stake_unlock_mode) == G.AP.stake_unlock_modes.linear then
-        if G.PROFILES[G.SETTINGS.profile].deck_usage[_deck_key] then
-            local _stake_progress = 0
-            for k, v in pairs(G.PROFILES[G.SETTINGS.profile].deck_usage[_deck_key].wins) do
-                _stake_progress = math.max(_stake_progress, k)
-            end
+function G.AP.has_deck_win(deck, i)
+    local usage = G.PROFILES[G.AP.profile_Id].deck_usage[deck]
+    if not usage then return false end
+    -- Ignore SMODS' vanilla-index metatable. AP stores wins in the slot's order.
+    local wins = usage.wins or {}
+    local keyed = rawget(usage.wins_by_key or {}, G.AP.stake_key(i))
+    return (tonumber(wins[i] or wins[tostring(i)]) or 0) > 0 or (tonumber(keyed) or 0) > 0
+end
 
-            if _stake <= _stake_progress + 1 then
-                return true
-            end
-        elseif _stake == 1 then
-            return true
-        end
-
-        return false
+function check_stake_unlock(i, deck)
+    if not G.AP.slot_data.included_stakes[i] then return false end
+    local profile = G.PROFILES[G.AP.profile_Id]
+    local mode = tonumber(G.AP.slot_data.stake_unlock_mode)
+    local modes = G.AP.stake_unlock_modes
+    if mode == modes.unlocked then return true end
+    if mode == modes.vanilla or mode == modes.linear then
+        return i == 1 or G.AP.has_deck_win(deck, i - 1)
+    elseif mode == modes.stake_as_item then
+        return profile.stake_unlocks and profile.stake_unlocks[i] == true or false
+    elseif mode == modes.stake_as_item_per_deck then
+        local stakes = profile.deck_stake and profile.deck_stake[deck]
+        return stakes and stakes[i] == true or false
     end
-
-    -- [Mode 3] global unlocks
-    -- (stakes are unlocked if their .unlocked exists and is true)
-    -- stakes are items
-    if tonumber(G.AP.slot_data.stake_unlock_mode) == G.AP.stake_unlock_modes.stake_as_item then
-        if G.P_CENTER_POOLS.Stake[_stake].unlocked then
-            return G.P_CENTER_POOLS.Stake[_stake].unlocked
-        end
-
-        return false
-    end
-
-    -- [Mode 4] individual unlocks
-    -- (stakes are unlocked if their entry in deck_usage.stake_unlocks exists and is true)
-    -- stakes are items for each deck; the decks themselves are not items
-    if tonumber(G.AP.slot_data.stake_unlock_mode) == G.AP.stake_unlock_modes.stake_as_item_per_deck then
-        if G.PROFILES[G.SETTINGS.profile].deck_stake and G.PROFILES[G.SETTINGS.profile].deck_stake[_deck_key] and
-            G.PROFILES[G.SETTINGS.profile].deck_stake[_deck_key] then
-            return G.PROFILES[G.SETTINGS.profile].deck_stake[_deck_key][_stake] or false
-        end
-
-    end
-
     return false
 end
 
@@ -765,6 +739,23 @@ function SMODS.applied_stakes_UI(i, stake_desc_rows, num_added)
 	if not isAPProfileLoaded() then
 		return applied_stakes_UIRef(i, stake_desc_rows, num_added)
 	end
+end
+
+-- The deck picker displays the highest win using the actual stake colour.
+local get_deck_win_stickerRef = get_deck_win_sticker
+function get_deck_win_sticker(center)
+    if not isAPProfileLoaded() or not G.AP.slot_data or not G.sticker_map then
+        return get_deck_win_stickerRef(center)
+    end
+    local highest = 0
+    local sticker
+    for i, level in ipairs(G.AP.slot_data.included_stakes) do
+        if tonumber(level) > highest and G.AP.has_deck_win(center.key, i) then
+            highest = tonumber(level)
+            sticker = G.sticker_map[G.AP.stake_key(i)]
+        end
+    end
+    return sticker
 end
 
 -- set deck win (prevent higher stake wins from counting as a win for previous stakes)
