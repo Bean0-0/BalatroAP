@@ -97,6 +97,54 @@ assert(ch.deck_choice=='b_blue' and ch.stake_choice=='stake_red')
 assert(#sp:generate_pool()==1 and sp:generate_pool()[1].key=='stake_red')
 assert(not SMODS.stake_is_unlocked('stake_white','b_blue'))
 assert(not SMODS.stake_is_unlocked('stake_red','b_red'))
+-- Exercise actual page population and the AP emplace filter, not just the pool.
+local function check_picker_cards()
+    local function sprite()
+        return {states={collide={}}, remove=noop, set_role=noop}
+    end
+    SMODS.create_sprite=sprite
+    setmetatable(Card,{__call=function(_,x,y,w,h,_,center,params)
+        return {T={x=x,y=y,w=w,h=h},params=params or {},states={},config={center=center},
+            children={back=sprite()},remove=noop}
+    end})
+    function CardArea:emplace(card) table.insert(self.cards,card) end
+    function CardArea:remove_card(card) assert(table.remove(self.cards)==card) end
+    setmetatable(CardArea,{__call=function(_,x,y,w,h,config)
+        return setmetatable({T={x=x,y=y},config=config,cards={}},{__index=CardArea})
+    end})
+    G.AP.update_ap_debuff=noop
+    fragment('randomizer.lua','local cardArea_emplaceRef', '-- AreJokersRemoved + AreConsumablesRemoved')
+    G.ROOM,G.I,G.sticker_map={T={w=10,h=10,y=0}},{CARDAREA={}},{stake_red='red'}
+    dp.pool,dp.amount=pool,10
+    for page=1,2 do
+        rs.Functions.build_selection_areas('deck_choice')
+        rs.Functions.populate_selection_ui('deck_choice',page)
+        for i,area in ipairs(rs.Internals.select_areas) do
+            local index=(page-1)*dp.amount+i
+            local expected=pool[index]
+            assert(#area.cards==(expected and dp.stack_size or 0), 'Missing deck in slot '..index)
+            if expected then
+                local card=area.cards[1]
+                assert(card.config.center==expected and not card.bypass_lock)
+                assert(card.config.center.unlocked==(index<=2))
+            end
+        end
+    end
+    sp.pool,sp.amount=sp:generate_pool(),1
+    rs.Functions.build_selection_areas('stake_choice')
+    rs.Functions.populate_selection_ui('stake_choice',1)
+    local chip=assert(rs.Internals.select_areas[1].cards[1], 'Missing Red Stake chip')
+    assert(chip.params.stake=='stake_red' and not chip.params.stake_chip_locked)
+    local tower=CardArea(0,0,1,1,{run_select_stake_tower=true})
+    tower:emplace(chip)
+    assert(tower.cards[1]==chip)
+    local shop=CardArea(0,0,1,1,{type='shop'})
+    shop:emplace(Card(0,0,1,1,nil,G.P_CENTERS.b_red))
+    assert(#shop.cards==0, 'Locked gameplay card escaped the AP filter')
+    rs.Internals.select_areas={}
+    print('PASS both deck pages, Red Stake chip, tower and gameplay filter')
+end
+check_picker_cards()
 choose('b_red')
 assert(ch.deck_choice=='b_blue')
 rs.Functions.start_run(true)

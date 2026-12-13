@@ -1101,6 +1101,11 @@ function CardArea:emplace(card, location, stay_flipped)
     local cardAreaemplace = nil
 
     cardAreaemplace = cardArea_emplaceRef(self, card, location, stay_flipped)
+    -- Steamodded uses card areas for the picker too. Keep locked previews
+    -- and stake chips visible. The page handlers enforce selection rules.
+    if self.config.run_select_deck_preview or self.config.run_select_stake_tower then
+        return cardAreaemplace
+    end
 	
 	local center = card.config.center
 	
