@@ -2217,10 +2217,17 @@ G.FUNCS.select_blind = function(e)
         local deck_name = G.GAME.selected_back.name
 
         if (G.GAME.round_resets.ante >= 1 and G.GAME.round_resets.ante <= 8) then
+-- only scout locations that exist in this seed; the server kicks clients for unknown ids
+function AP_safe_scout(id)
+    if tableContains(G.APClient.missing_locations, id) then
+        G.APClient:LocationScouts({id})
+    end
+end
+
             for k, v in pairs(deck_list) do
                 if deck_name == v then
-                    G.APClient:LocationScouts({G.AP.id_offset + (64 * k) + (G.GAME.round_resets.ante - 1) * 8 +
-                        (G.P_CENTER_POOLS.Stake[G.GAME.stake].stake_level - 1)})
+                    AP_safe_scout(G.AP.id_offset + (64 * k) + (G.GAME.round_resets.ante - 1) * 8 +
+                        (G.P_CENTER_POOLS.Stake[G.GAME.stake].stake_level - 1))
                     break -- break the loop once the correct deck is found
                 end
             end
@@ -2253,8 +2260,8 @@ function Game:start_run(args)
         if (G.GAME.round_resets.ante >= 1 and G.GAME.round_resets.ante <= 8) then
             for k, v in pairs(deck_list) do
                 if deck_name == v then
-                    G.APClient:LocationScouts({G.AP.id_offset + (64 * k) + (G.GAME.round_resets.ante - 1) * 8 +
-                        (G.P_CENTER_POOLS.Stake[G.GAME.stake].stake_level - 1)})
+                    AP_safe_scout(G.AP.id_offset + (64 * k) + (G.GAME.round_resets.ante - 1) * 8 +
+                        (G.P_CENTER_POOLS.Stake[G.GAME.stake].stake_level - 1))
                     break -- break the loop once the correct deck is found
                 end
             end
@@ -2674,6 +2681,26 @@ function Game:start_run(args)
             end
         end
     end
+        -- Re-assert AP stake order (Steamodded can undo it), so pool slots
+        -- 1..#included_stakes are the seed's stakes (e.g. Red) with correct stake_level.
+        if G.AP.slot_data and G.AP.slot_data.included_stakes then
+            init_AP_stakes()
+            -- Steamodded's run-select passes stake_choice (default White), which beats args.stake.
+            if not args.savetext and not (args.challenge and #args.challenge ~= 0) then
+                local n = #G.AP.slot_data.included_stakes
+                local lc = G.PROFILES[G.SETTINGS.profile].last_choices
+                local picked = lc and type(lc.stake_choice) == 'string' and G.AP.stake_index_for_key and
+                    G.AP.stake_index_for_key(lc.stake_choice)
+                if picked then
+                    _new_args.stake = picked
+                    _new_args.stake_choice = picked
+                end
+                for _, f in ipairs({'stake', 'stake_choice'}) do
+                    local s = tonumber(_new_args[f])
+                    if not s or s < 1 or s > n then _new_args[f] = 1 end
+                end
+            end
+        end
 
     return Gamestart_runRef(self, _new_args)
 end

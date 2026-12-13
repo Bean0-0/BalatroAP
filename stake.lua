@@ -303,6 +303,12 @@ SMODS.Stake.inject_class = function(self)
         G.AP.StakesInit = false
     end
     SMODSstake_inject_classRef(self)
+    -- Newer Steamodded rebuilds the stake pool/stake_level on reinject, undoing
+    -- AP's reorder (included stake ends up mislabeled -> invalid LocationScouts -> server kick).
+    if isAPProfileLoaded() and G.AP.slot_data and G.AP.slot_data.included_stakes and
+        G.PROFILES[G.AP.profile_Id] and G.PROFILES[G.AP.profile_Id].stake_unlocks then
+        init_AP_stakes()
+    end
 end
 
 function check_stake_unlock(_stake, _deck_key)
@@ -974,3 +980,89 @@ function populate_chip_tower(_stake)
 end
 
 -- ==== END OF GALDUR COMPAT
+
+-- ==== Steamodded run-select compat (SMODS 26.x stake picker ignores the AP UI above)
+-- Key-based: AP stake index i <-> vanilla stake key of slot_data.included_stakes[i].
+local AP_VANILLA_STAKE_KEYS = {"stake_white", "stake_red", "stake_green", "stake_black",
+    "stake_blue", "stake_purple", "stake_orange", "stake_gold"}
+
+local function ap_stakes_active()
+    return isAPProfileLoaded() and G.AP.slot_data and G.AP.slot_data.included_stakes and true or false
+end
+
+-- AP index of a stake key, false if AP is active but the stake isn't in this seed
+function G.AP.stake_index_for_key(stake_key)
+    if not ap_stakes_active() then return nil end
+    for i, level in ipairs(G.AP.slot_data.included_stakes) do
+        if AP_VANILLA_STAKE_KEYS[tonumber(level)] == stake_key then return i end
+    end
+    return false
+end
+
+local function ap_stake_pool()
+    local pool = {}
+    for _, level in ipairs(G.AP.slot_data.included_stakes) do
+        local s = G.P_STAKES[AP_VANILLA_STAKE_KEYS[tonumber(level)]]
+        if s then pool[#pool + 1] = s end
+    end
+    return pool
+end
+
+local function ap_current_deck()
+    return SMODS.RunSelect and SMODS.RunSelect.Setup and SMODS.RunSelect.Setup.choices and
+        SMODS.RunSelect.Setup.choices.deck_choice or 'b_red'
+end
+
+if SMODS.stake_is_unlocked then
+    local stake_is_unlockedRef = SMODS.stake_is_unlocked
+    SMODS.stake_is_unlocked = function(stake_key, deck_key)
+        local i = G.AP.stake_index_for_key(stake_key)
+        if i == nil then return stake_is_unlockedRef(stake_key, deck_key) end
+        return i and check_stake_unlock(i, deck_key or ap_current_deck()) == true or false
+    end
+end
+
+local function ap_default_stake()
+    local deck = ap_current_deck()
+    for _, s in ipairs(ap_stake_pool()) do
+        if SMODS.stake_is_unlocked(s.key, deck) then return s.key end
+    end
+    local first = ap_stake_pool()[1]
+    return first and first.key or 'stake_white'
+end
+
+-- the page object may not exist yet when this file loads, so hook lazily
+local function hook_stake_page()
+    local page = SMODS.RunSelect and SMODS.RunSelect.Pages and SMODS.RunSelect.Pages.stake_choice
+    if not page or page.ap_hooked then return page end
+    page.ap_hooked = true
+    local generate_poolRef = page.generate_pool
+    page.generate_pool = function(self)
+        if ap_stakes_active() then return ap_stake_pool() end
+        return generate_poolRef(self)
+    end
+    local set_defaultRef = page.set_default
+    page.set_default = function(self, choice)
+        if not ap_stakes_active() then return set_defaultRef(self, choice) end
+        if choice and G.AP.stake_index_for_key(choice) and SMODS.stake_is_unlocked(choice, ap_current_deck()) then
+            return choice
+        end
+        return ap_default_stake()
+    end
+    return page
+end
+hook_stake_page()
+
+-- refresh the picker's pool right before Steamodded draws it
+if SMODS.RunSelect and SMODS.RunSelect.Functions then
+    for _, fname in ipairs({"build_selection_ui", "populate_selection_ui"}) do
+        local ref = SMODS.RunSelect.Functions[fname]
+        if ref then
+            SMODS.RunSelect.Functions[fname] = function(key, ...)
+                local page = hook_stake_page()
+                if key == 'stake_choice' and page then page.pool = page:generate_pool() end
+                return ref(key, ...)
+            end
+        end
+    end
+end
