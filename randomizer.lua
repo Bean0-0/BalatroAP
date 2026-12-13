@@ -46,6 +46,7 @@ NFS.load(G.AP.this_mod.path .. "ap_connection.lua")()
 NFS.load(G.AP.this_mod.path .. "utils.lua")()
 NFS.load(G.AP.this_mod.path .. "misc.lua")()
 NFS.load(G.AP.this_mod.path .. "stake.lua")()
+NFS.load(G.AP.this_mod.path .. "run_select.lua")()
 NFS.load(G.AP.this_mod.path .. "UIdefinitions.lua")()
 NFS.load(G.AP.this_mod.path .. "atlas.lua")()
 NFS.load(G.AP.this_mod.path .. "modsupport.lua")()
@@ -582,10 +583,6 @@ function Game:init_item_prototypes()
 		-- borrowed sticker
 		SMODS.Stickers.rand_ap_borrowed.no_collection = nil
 		
-        if tableContains(G.AP.slot_data.included_decks, 'b_red') then
-            standard_deck = 'b_red'
-        end
-
         -- Locked text | Decks require description setup similar to the old system here
         -- everything else uses "Other.wip_locked" and overwrites it with their text (not here)
         for k, v in pairs(G.localization.descriptions.Back) do
@@ -614,8 +611,15 @@ function Game:init_item_prototypes()
             G.PROFILES[G.AP.profile_Id]["jokers"][k] = true
         end
 
-        for k, v in pairs(G.AP.BackQueue) do
-            G.PROFILES[G.AP.profile_Id]["backs"][k] = true
+        local profile = G.PROFILES[G.AP.profile_Id]
+        for key, index in pairs(G.AP.BackQueue) do
+            profile.backs[key] = true
+            profile.received_indeces[index] = true
+        end
+        -- Balatro needs a Back even while waiting for the first item.
+        standard_deck = G.AP.default_deck() or G.AP.slot_data.included_decks[1]
+        if profile.MEMORY and G.P_CENTERS[standard_deck] then
+            profile.MEMORY.deck = G.P_CENTERS[standard_deck].name
         end
 
         for k, v in pairs(G.AP.VoucherQueue) do
@@ -672,19 +676,10 @@ function Game:init_item_prototypes()
                 v.unlocked = false
                 G.AP.UnlockConsCache[k] = v.unlock_condition
                 v.unlock_condition = nil
-                if G.PROFILES[G.AP.profile_Id]["backs"][v.key] ~= nil then
-                    v.unlocked = true
-                    v.discovered = true
-                    v.hidden = false
-                    if (G.AP.BackQueue[v] == true) then
-                        G.FUNCS.AP_unlock_item(v)
-                    end
-                end
-
                 if not tableContains(G.AP.slot_data.included_decks, k) and k ~= 'b_challenge' then
                     SMODS.Back:take_ownership(k, {}):delete()
-                elseif not standard_deck and k ~= 'b_challenge' then
-                    standard_deck = k
+                elseif k ~= 'b_challenge' then
+                    G.AP.sync_deck(v)
                 end
 
                 -- create (or fix) deck_usage (for stake unlocks)
@@ -904,7 +899,8 @@ function Game:init_item_prototypes()
 
         G.FUNCS.initialize_shop_items()
 
-        self.P_CENTERS['b_red'] = self.P_CENTERS[standard_deck]
+        -- Supply the engine fallback only when the slot omits Red Deck.
+        if not self.P_CENTERS.b_red then self.P_CENTERS.b_red = self.P_CENTERS[standard_deck] end
 
         -- handle challenges
         local ci = 1
@@ -937,6 +933,12 @@ function Game:init_item_prototypes()
         end
 
         init_AP_stakes()
+        local decks = {}
+        for _, key in ipairs(G.AP.slot_data.included_decks) do
+            if profile.backs[key] then decks[#decks + 1] = key end
+        end
+        G.AP.log("Decks received: " .. table.concat(decks, ", ") ..
+            " (" .. #decks .. "/" .. #G.AP.slot_data.included_decks .. ")")
 		G.AP.team_id = G.APClient:get_team_number()
         G.AP.player_id = G.APClient:get_player_number()
 		G.APClient:Get({"_read_hints_"..tostring(G.AP.team_id).."_"..tostring(G.AP.player_id)})
@@ -2209,7 +2211,8 @@ function get_shop_location(_pool_length)
                                  tostring(_check_data.cost))
             return _check_data
         else
-            G.AP.log("Out of Shop Locations...")
+            G.AP.log("No remaining shop checks for " .. G.P_CENTER_POOLS.Stake[G.GAME.stake].key ..
+                " (" .. #all_locations .. " in slot)")
             return nil
         end
 
@@ -2452,32 +2455,21 @@ end
 -- this is used to measure current progress on the AP goal
 -- (separate function bcos its needed for profile reconstruction from server data)
 function G.AP.check_progress()
-	if G.AP.goal == 0 then
-		local deck_wins = 0
-		for _, d in pairs(G.PROFILES[G.SETTINGS.profile].deck_usage) do
-			for k, v in pairs(d.wins) do 
-				deck_wins = deck_wins + 1
-				break
-			end
-		end
-		
-		return deck_wins
-	elseif G.AP.goal == 1 then
-		return get_unlocked_jokers()
-		
-	elseif G.AP.goal == 3 then
-		local deck_stickers = 0
-		
-		for _, d in pairs(G.PROFILES[G.SETTINGS.profile].deck_usage) do
-			for k, v in pairs(d.wins) do
-				if G.P_CENTER_POOLS.Stake[k].stake_level >= G.AP.slot_data.required_stake and v > 0 then
-					deck_stickers = deck_stickers + 1
-					break
-				end
-			end
-		end
-		
-		return deck_stickers
+    if G.AP.goal == 0 or G.AP.goal == 3 or G.AP.goal == 5 then
+        -- Count only deck/stake combinations that exist in the current slot.
+        local total = 0
+        for _, deck in ipairs(G.AP.slot_data.included_decks) do
+            for i, level in ipairs(G.AP.slot_data.included_stakes) do
+                if (G.AP.goal ~= 3 or tonumber(level) >= tonumber(G.AP.slot_data.required_stake)) and
+                    G.AP.has_deck_win(deck, i) then
+                    total = total + 1
+                    if G.AP.goal ~= 5 then break end
+                end
+            end
+        end
+        return total
+    elseif G.AP.goal == 1 then
+        return get_unlocked_jokers()
 	elseif G.AP.goal == 4 then
 		local joker_stickers = 0
 		
@@ -2490,16 +2482,6 @@ function G.AP.check_progress()
 		end
 		
 		return joker_stickers
-	elseif G.AP.goal == 5 then
-		local unique_wins = 0
-		for _, d in pairs(G.PROFILES[G.SETTINGS.profile].deck_usage) do
-			for k, v in pairs(d.wins) do
-				if v > 0 then
-					unique_wins = unique_wins + 1
-				end
-			end
-		end
-		return unique_wins
 	end
 	return 0
 end
@@ -2615,8 +2597,8 @@ function sendLocationCleared(id)
                 nil then
                 notify_alert(id, "location")
             end
+            G.APClient:LocationChecks({id})
         end
-        G.APClient:LocationChecks({id})
     end
 end
 
@@ -2679,26 +2661,13 @@ local Gamestart_runRef = Game.start_run
 function Game:start_run(args)
     local _new_args = args
 
-    -- ensure its always white stake
     if isAPProfileLoaded() then
         -- Re-assert AP stake order (Steamodded can undo it), so pool slots
         -- 1..#included_stakes are the seed's stakes (e.g. Red) with correct stake_level.
         if G.AP.slot_data and G.AP.slot_data.included_stakes then
             init_AP_stakes()
-            -- Steamodded's run-select passes stake_choice (default White), which beats args.stake.
-            if not args.savetext and not (args.challenge and #args.challenge ~= 0) then
-                local n = #G.AP.slot_data.included_stakes
-                local lc = G.PROFILES[G.SETTINGS.profile].last_choices
-                local picked = lc and type(lc.stake_choice) == 'string' and G.AP.stake_index_for_key and
-                    G.AP.stake_index_for_key(lc.stake_choice)
-                if picked then
-                    _new_args.stake = picked
-                    _new_args.stake_choice = picked
-                end
-                for _, f in ipairs({'stake', 'stake_choice'}) do
-                    local s = tonumber(_new_args[f])
-                    if not s or s < 1 or s > n then _new_args[f] = 1 end
-                end
+            if not args.savetext and not args.challenge then
+                if not G.AP.prepare_run(args) then return end
             end
         end
         if args.challenge and #args.challenge ~= 0 then

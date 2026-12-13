@@ -6,12 +6,13 @@ priority = 0
 
 # disable SMODS save conversion for AP files
 [[patches]]
-[patches.pattern]
+[patches.regex]
 target = '=[SMODS _ "src/utils.lua"]'
-pattern = '''function convert_save_data()'''
+pattern = '''function convert_save_data\([^)\r\n]*\)'''
 position = "after"
-payload = '''if isAPProfileLoaded and isAPProfileLoaded() then return nil end'''
-match_indent=true
+payload = '''
+    if isAPProfileLoaded and isAPProfileLoaded() then return nil end
+'''
 
 # save run serverside
 [[patches]]

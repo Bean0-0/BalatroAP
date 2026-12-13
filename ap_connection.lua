@@ -563,6 +563,7 @@ function APConnect()
     end
 
     function on_items_received(items)
+        local refresh_choices = false
         G.AP.log("Items received:")
         for _, item in ipairs(items) do
 			local notify = #items == 1 
@@ -630,9 +631,10 @@ function APConnect()
 
             -- failsave, because if item_key is unknown or was already received, item_id will be 0
             if item_id ~= 0 then
+                if item_id <= 15 or (item_id >= 390 and item_id <= 519) then refresh_choices = true end
                 -- unlock decks by adding their name to the list of backs (this backs list is only there in AP to keep track of unlocks):
                 -- same with jokers/vouchers
-                if item_id <= 15 then
+                if item_id >= 1 and item_id <= 15 and tableContains(G.AP.slot_data.included_decks, item_key) then
                     G.AP.log("received Deck")
 
                     -- different handling if item was received on startup (queue it)
@@ -1307,7 +1309,7 @@ function APConnect()
                         end
                     end
 
-                elseif item_id >= 400 then
+                elseif item_id >= 400 and item_id <= 519 then
                     local deck_name = ""
                     local stake_name = ""
                     if item_id <= 407 then
@@ -1439,7 +1441,7 @@ function APConnect()
 
             end
         end
-		
+        if refresh_choices then G.AP.refresh_run_select() end
     end
 
     local player_to_game = {}
@@ -1544,6 +1546,7 @@ function APConnect()
 							if isAPProfileLoaded() then
 								G.AP.log("Retrieved: "..key)
 								G.PROFILES[G.AP.profile_Id].deck_usage = map[key]
+								G.AP.refresh_run_select()
 					
 								if G.AP.goal ~= 4 then
 									G.PROFILES[G.AP.profile_Id].ap_progress = G.AP.check_progress()
@@ -1614,6 +1617,7 @@ function APConnect()
 				func = function()
 					if isAPProfileLoaded() then
 						G.PROFILES[G.AP.profile_Id].deck_usage = message.value
+						G.AP.refresh_run_select()
 						if G.AP.goal ~= 4 then
 							G.PROFILES[G.AP.profile_Id].ap_progress = G.AP.check_progress()
 						end
