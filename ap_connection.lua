@@ -1512,8 +1512,21 @@ function APConnect()
                 G.AP.game_over_by_deathlink = true
 
                 -- lol
+                G.AP.log("DeathLink received: " .. tostring(G.AP.death_link_text()))
                 if G.STAGES and G.FUNCS and G.FUNCS.die and G.STAGE == G.STAGES.RUN then
                     G.FUNCS.die()
+                elseif G.ROOM_ATTACH and attention_text then
+                    -- not in a run: no game over screen, so show a banner instead
+                    local msg = G.AP.death_link_text() or "DeathLink received"
+                    G.AP.game_over_by_deathlink = false
+                    G.AP.death_link_cause = nil
+                    G.AP.death_link_source = nil
+                    G.E_MANAGER:add_event(Event({blockable = false, blocking = false, func = function()
+                        attention_text({text = msg, scale = 0.6, hold = 6, align = 'cm',
+                            major = G.ROOM_ATTACH, backdrop_colour = G.C.RED})
+                        play_sound('cancel')
+                        return true
+                    end}))
                 end
             end
         end

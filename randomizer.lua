@@ -242,13 +242,22 @@ end
 
 -- jimbo yaps about deathlink cause
 
+-- "<who> died: <cause>" (skips parts that are unknown or already in the cause)
+function G.AP.death_link_text()
+    local src, cause = G.AP.death_link_source, G.AP.death_link_cause
+    if src == "unknown" then src = nil end
+    if cause == "unknown" or cause == "" then cause = nil end
+    if src and cause and not string.find(cause, src, 1, true) then return src .. " died: " .. cause end
+    if cause then return cause end
+    if src then return src .. " died!" end
+    return nil
+end
+
 local speech_bubbleref = G.UIDEF.speech_bubble
 function G.UIDEF.speech_bubble(text_key, loc_vars)
-    if isAPProfileLoaded() and
-        (G.AP.death_link_cause and G.AP.death_link_cause ~= "unknown" and loc_vars and
-            loc_vars.quip) then
+    if isAPProfileLoaded() and G.AP.death_link_text() and loc_vars and loc_vars.quip then
         -- split cause into chunks
-        local lines = split_text_to_lines(G.AP.death_link_cause)
+        local lines = split_text_to_lines(G.AP.death_link_text())
 
         G.localization.quips_parsed.ap_death = {
             multi_line = true
@@ -2208,6 +2217,13 @@ function get_shop_location(_pool_length)
     return nil
 end
 
+-- only scout locations that exist in this seed; the server kicks clients for unknown ids
+function AP_safe_scout(id)
+    if tableContains(G.APClient.missing_locations, id) then
+        G.APClient:LocationScouts({id})
+    end
+end
+
 local select_blindRef = G.FUNCS.select_blind
 
 G.FUNCS.select_blind = function(e)
@@ -2217,13 +2233,6 @@ G.FUNCS.select_blind = function(e)
         local deck_name = G.GAME.selected_back.name
 
         if (G.GAME.round_resets.ante >= 1 and G.GAME.round_resets.ante <= 8) then
--- only scout locations that exist in this seed; the server kicks clients for unknown ids
-function AP_safe_scout(id)
-    if tableContains(G.APClient.missing_locations, id) then
-        G.APClient:LocationScouts({id})
-    end
-end
-
             for k, v in pairs(deck_list) do
                 if deck_name == v then
                     AP_safe_scout(G.AP.id_offset + (64 * k) + (G.GAME.round_resets.ante - 1) * 8 +
@@ -2672,15 +2681,6 @@ function Game:start_run(args)
 
     -- ensure its always white stake
     if isAPProfileLoaded() then
-        if args.challenge and #args.challenge ~= 0 then
-            for k, v in ipairs(G.P_CENTER_POOLS.Stake) do
-                if v.stake_level == 1 then
-                    _new_args.stake = k
-                    break
-                end
-            end
-        end
-    end
         -- Re-assert AP stake order (Steamodded can undo it), so pool slots
         -- 1..#included_stakes are the seed's stakes (e.g. Red) with correct stake_level.
         if G.AP.slot_data and G.AP.slot_data.included_stakes then
@@ -2701,6 +2701,15 @@ function Game:start_run(args)
                 end
             end
         end
+        if args.challenge and #args.challenge ~= 0 then
+            for k, v in ipairs(G.P_CENTER_POOLS.Stake) do
+                if v.stake_level == 1 then
+                    _new_args.stake = k
+                    break
+                end
+            end
+        end
+    end
 
     return Gamestart_runRef(self, _new_args)
 end
