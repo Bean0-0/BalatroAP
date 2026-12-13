@@ -22,6 +22,7 @@ function SMODS.GameObject:extend(def)
 end
 HEX,copy_table,Event,play_sound=identity,identity,identity,noop
 notify_alert=noop
+get_deck_win_sticker=noop
 NFS={load=loadfile}
 AP=function() return setmetatable({},{__index=function() return noop end}) end
 function isAPProfileLoaded() return G.SETTINGS.profile==4 end
@@ -45,7 +46,7 @@ for i=1,15 do
     local key=G.APItems[5606000+i]
     slot.included_decks[i]=key
     profile.deck_stake[key]={}
-    G.P_CENTERS[key]={name=key,key=key,order=i,set='Back',unlocked=i==1}
+    G.P_CENTERS[key]={name=key,key=key,order=i,set='Back',unlocked=i==1,pos={x=i,y=2}}
     G.P_CENTER_POOLS.Back[i]=G.P_CENTERS[key]
 end
 local rs=SMODS.RunSelect
@@ -99,15 +100,21 @@ assert(not SMODS.stake_is_unlocked('stake_white','b_blue'))
 assert(not SMODS.stake_is_unlocked('stake_red','b_red'))
 -- Exercise actual page population and the AP emplace filter, not just the pool.
 local function check_picker_cards()
-    local function sprite()
-        return {states={collide={}}, remove=noop, set_role=noop}
+    local function sprite(x,y,w,h,atlas,pos)
+        return {states={collide={}}, remove=noop, set_role=noop, sprite_pos=pos,
+            set_sprite_pos=function(self,p) self.sprite_pos=p end}
     end
+    G.shared_stickers={}
+    G.AP.locked_stickers[1]={role={},draw_shader=noop}
     SMODS.create_sprite=sprite
     setmetatable(Card,{__call=function(_,x,y,w,h,_,center,params)
         return {T={x=x,y=y,w=w,h=h},params=params or {},states={},config={center=center},
             children={back=sprite()},remove=noop}
     end})
-    function CardArea:emplace(card) table.insert(self.cards,card) end
+    function CardArea:emplace(card)
+        if self.config.type=='deck' then table.insert(self.cards,1,card)
+        else table.insert(self.cards,card) end
+    end
     function CardArea:remove_card(card) assert(table.remove(self.cards)==card) end
     setmetatable(CardArea,{__call=function(_,x,y,w,h,config)
         return setmetatable({T={x=x,y=y},config=config,cards={}},{__index=CardArea})
@@ -124,9 +131,18 @@ local function check_picker_cards()
             local expected=pool[index]
             assert(#area.cards==(expected and dp.stack_size or 0), 'Missing deck in slot '..index)
             if expected then
-                local card=area.cards[1]
-                assert(card.config.center==expected and not card.bypass_lock)
-                assert(card.config.center.unlocked==(index<=2))
+                for j,card in ipairs(area.cards) do
+                    assert(card.config.center==expected and not card.bypass_lock)
+                    assert(card.config.center.unlocked==(index<=2))
+                    assert(card.children.back.sprite_pos==expected.pos, 'Missing artwork for '..expected.key)
+                    if index>2 and j==1 then
+                        assert(card.sticker and G.shared_stickers[card.sticker]==G.AP.locked_stickers[1])
+                        dp:handle_choice(card)
+                        assert(ch.deck_choice=='b_blue')
+                    else
+                        assert(not card.sticker)
+                    end
+                end
             end
         end
     end
@@ -167,6 +183,10 @@ end
 receive(2,3)
 receive(2,3)
 assert(refresh==1 and G.P_CENTERS.b_yellow.unlocked and dp.pool[2].key=='b_yellow')
+rs.Internals.stack_size=dp.stack_size
+local yellow=dp:create_selection_card('b_yellow',dp.stack_size,{T={x=0,y=0}})
+assert(yellow.children.back.sprite_pos==G.P_CENTERS.b_yellow.pos and not yellow.sticker)
+print('PASS deck artwork, locked selection, and padlock removed on receipt')
 G.OVERLAY_MENU=nil
 G.AP.goal=5
 for i=1,7 do profile.deck_usage[slot.included_decks[i]]={wins={[1]=2,[2]=1}} end
@@ -229,4 +249,6 @@ G.SETTINGS.profile=1
 assert(SMODS.stake_is_unlocked('stake_red','b_blue')=='vanilla')
 assert(dp:generate_pool()==G.P_CENTER_POOLS.Back)
 assert(dp:set_default(nil)=='b_red' and sp:set_default(nil)=='stake_white')
+local normal=dp:create_selection_card('b_red',dp.stack_size,{T={x=0,y=0}})
+assert(not normal.sticker and normal.children.back.sprite_pos~=G.P_CENTERS.b_red.pos)
 print('PASS empty inventory blocked and normal profile defaults restored')

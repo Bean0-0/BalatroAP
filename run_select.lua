@@ -155,8 +155,28 @@ local function hook_page(page, pool, default)
     end
 end
 
+local function hook_deck_page(page)
+    if not page or page.ap_hooked then return end
+    hook_page(page, deck_pool, AP.default_deck)
+    local create = page.create_selection_card
+    function page:create_selection_card(key, number, area)
+        local card = create(self, key, number, area)
+        local center = card.config.center
+        if active() and not center.unlocked then
+            -- The base picker uses a generic locked back. Restore the deck art
+            -- and use the normal sticker layer on just the top card.
+            card.children.back:set_sprite_pos(center.pos)
+            if number == select.Internals.stack_size then
+                G.shared_stickers.rand_ap_deck_lock = AP.locked_stickers[1]
+                card.sticker = 'rand_ap_deck_lock'
+            end
+        end
+        return card
+    end
+end
+
 local function hook_pages()
-    hook_page(select.Pages.deck_choice, deck_pool, AP.default_deck)
+    hook_deck_page(select.Pages.deck_choice)
     local page = select.Pages.stake_choice
     if not page or page.ap_hooked then return end
     hook_page(page, stake_pool, function(key) return default_stake(current_deck(), key) end)
