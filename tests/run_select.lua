@@ -31,15 +31,19 @@ dofile(smods..'game_objects/runselectpage.lua')
 dofile('ap_connection.lua')
 dofile('stake.lua')
 dofile('run_select.lua')
-local function fragment(path, first, after)
+local function source(path, first, after)
     local file=assert(io.open(path))
     local src=file:read('*a'):gsub('\r\n','\n')
     file:close()
     local i=assert(src:find(first,1,true))
     local j=assert(src:find(after,i+1,true))
-    assert(loadstring(src:sub(i,j-1),first))()
+    return src:sub(i,j-1)
+end
+local function fragment(path, first, after)
+    assert(loadstring(source(path,first,after),first))()
 end
 fragment('randomizer.lua','function G.AP.check_progress()', 'local check_for_unlockRef')
+fragment('randomizer.lua','G.FUNCS.set_up_APProfile =', '-- prevent some debuffed jokers')
 local slot={included_decks={},included_stakes={2},stake_unlock_mode=1,required_stake=2}
 G.AP.slot_data=slot
 for i=1,15 do
@@ -252,3 +256,92 @@ assert(dp:set_default(nil)=='b_red' and sp:set_default(nil)=='stake_white')
 local normal=dp:create_selection_card('b_red',dp.stack_size,{T={x=0,y=0}})
 assert(not normal.sticker and normal.children.back.sprite_pos~=G.P_CENTERS.b_red.pos)
 print('PASS empty inventory blocked and normal profile defaults restored')
+
+-- Balatro replaces the profile table in a queued event, after the server
+-- has already delivered the starting inventory. Keep the hooks in one scope.
+local pending
+function Game:load_profile(id) G.SETTINGS.profile=id end
+function G.FUNCS.load_profile(reset)
+    pending=function()
+        pending=nil
+        if reset then G.PROFILES[G.focused_profile]={} end
+        Game.load_profile(G,G.focused_profile)
+        if isAPProfileLoaded() then Game.init_item_prototypes(G) end
+    end
+end
+love={filesystem={remove=noop}}
+IsDeathlinkOn=function() return false end
+local function part(first,after) return source('randomizer.lua',first,after) end
+assert(loadstring(table.concat({
+    part('local isInProfileTabCreation','local deck_list'),
+    part('function isAPProfileLoaded()', 'G.FUNCS.can_APConnect'),
+    part('G.FUNCS.APDisconnect =', '-- Initialize AP Buffs'),
+    part('local game_load_profileRef', 'local back_initRef'),
+    part('local load_profile_funcRef', '-- other stuff')
+},'\n'),'profile hooks'))()
+local seed='retry'
+AP=function()
+    return setmetatable({get_seed=function() return seed end,
+        get_team_number=function() return 0 end,get_player_number=function() return 1 end},
+        {__index=function() return noop end})
+end
+G.AP.GameObjectInit=false
+G.AP.StakesInit=false
+G.focused_profile=4
+G.STAGES={RUN=1}
+slot.included_decks={}
+for i=1,15 do slot.included_decks[i]=G.APItems[5606000+i] end
+slot.stake_unlock_mode,slot.included_stakes,slot.goal=1,{2},5
+for attempt=1,2 do
+    APConnect()
+    for i=1,3 do on_socket_error('Timer Expired') end
+    assert(not G.APClient)
+end
+APConnect()
+on_slot_connected(slot)
+local items={}
+for i,id in ipairs({10,176,231,41,246,132,122,88,53,150,195,224,57,50,208,24,104,254,157,
+    244,31,40,149,9,17,51,111,1,46,165,48,190,243,52,265,14,137,112}) do
+    items[i]={index=i-1,item=5606000+id}
+end
+on_items_received(items)
+receive(39,301)
+receive(40,330)
+pending()
+receive(38,2)
+local synced=G.PROFILES[4]
+assert(isAPProfileLoaded() and G.AP.GameObjectInit)
+assert(synced.backs.b_checkered and synced.backs.b_abandoned and synced.backs.b_red)
+assert(synced.backs.b_plasma and synced.backs.b_blue and not synced.backs.b_ghost)
+assert(not G.PROFILES[1].backs)
+print('PASS six timeouts, retry, startup inventory and later live delivery')
+for i=0,40 do assert(synced.received_indeces[i], 'Missing receipt '..i) end
+assert(synced.bonusdiscards==1)
+synced.received_indeces=nil
+receive(39,301)
+assert(synced.bonusdiscards==1 and synced.received_indeces[0])
+receive(41,301)
+assert(synced.bonusdiscards==2)
+local original_client=G.APClient
+G.STAGE=G.STAGES.RUN
+on_slot_connected(slot)
+assert(not pending and G.APClient==original_client and G.PROFILES[4]==synced)
+on_items_received(items)
+receive(39,301)
+receive(40,330)
+receive(41,301)
+receive(42,8)
+assert(synced.bonusdiscards==2 and synced.backs.b_ghost and synced.backs.b_plasma)
+print('PASS missing receipt field recovery, same-slot replay and new items')
+G.STAGE=nil
+seed='different'
+on_slot_connected(slot)
+receive(0,3)
+pending()
+local fresh=G.PROFILES[4]
+assert(fresh~=synced and fresh.backs.b_yellow and not fresh.backs.b_checkered)
+assert(fresh.received_indeces[0] and not fresh.received_indeces[1] and fresh.bonusdiscards==0)
+G.FUNCS.APDisconnect(true)
+Game.load_profile(G,4)
+assert(G.SETTINGS.profile==1 and not G.APClient and not G.AP.item_receipts)
+print('PASS new seed reuses index zero, disconnected fallback and normal profile isolation')

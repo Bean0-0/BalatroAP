@@ -497,13 +497,16 @@ function APConnect()
     slot = G.AP.APSlot
     password = G.AP.APPassword
 
-    G.AP.JokerQueue = {}
-    G.AP.BackQueue = {}
-    G.AP.VoucherQueue = {}
-    G.AP.BonusQueue = {}
-    G.AP.PackQueue = {}
-    G.AP.ConsumableQueue = {}
-    G.AP.StakeQueue = {}
+    local function reset_queues()
+        G.AP.JokerQueue = {}
+        G.AP.BackQueue = {}
+        G.AP.VoucherQueue = {}
+        G.AP.BonusQueue = {}
+        G.AP.PackQueue = {}
+        G.AP.ConsumableQueue = {}
+        G.AP.StakeQueue = {}
+    end
+    reset_queues()
 
     function on_socket_connected()
         print("Socket connected")
@@ -516,7 +519,6 @@ function APConnect()
         if connection_attempts >= 3 then
 			if not isAPProfileLoaded() then
 				G.FUNCS.APDisconnect()
-				unloadAPProfile = false
 			else
 				G.APClient = nil
 			end
@@ -532,7 +534,13 @@ function APConnect()
         G.APClient:ConnectSlot(slot, password, 7, {"Lua-APClientPP"}, {0, 5, 0})
     end
 
+    local connected_seed
     function on_slot_connected(slot_data)
+        connection_attempts = 0
+        local seed = G.APClient:get_seed()
+        local same_slot = seed and seed == connected_seed and
+            G.AP.team_id == G.APClient:get_team_number() and
+            G.AP.player_id == G.APClient:get_player_number()
         print("Slot connected")
         G.AP.log("slot_data: " .. tostring(slot_data))
 
@@ -550,12 +558,23 @@ function APConnect()
 
         G.APClient:ConnectUpdate(nil, tags)
 		
-		-- just to make sure it's actually loading the right profile
-		G.SETTINGS.profile = G.AP.profile_Id
-		
-		-- wrong seed will wipe the AP profile (all needed data is serverside)
-		G.FUNCS.load_profile(false)
-		G.FUNCS.set_up_APProfile()
+        -- Reconnects may replay the inventory. Keep the active profile only
+        -- when the seed, team and slot still match this connection.
+        if same_slot and isAPProfileLoaded() and G.AP.GameObjectInit then
+            G.FUNCS.set_up_APProfile()
+            G.AP.server_load()
+            return
+        end
+
+        connected_seed = seed
+        reset_queues()
+        G.AP.item_receipts = {}
+        G.AP.GameObjectInit = false
+        G.AP.StakesInit = false
+        G.focused_profile = G.AP.profile_Id
+        G.SETTINGS.profile = G.AP.profile_Id
+        G.FUNCS.load_profile(false)
+        G.FUNCS.set_up_APProfile()
     end
 
     function on_slot_refused(reasons)
@@ -563,6 +582,11 @@ function APConnect()
     end
 
     function on_items_received(items)
+        if not G.APClient then return end
+        local profile = G.PROFILES[G.AP.profile_Id]
+        if not profile or not profile.received_indeces then
+            profile = G.FUNCS.set_up_APProfile()
+        end
         local refresh_choices = false
         G.AP.log("Items received:")
         for _, item in ipairs(items) do
@@ -571,7 +595,7 @@ function APConnect()
             local item_key = G.APItems[item.item]
 			
             -- if item was already received, ignore it 
-            if G.PROFILES[G.AP.profile_Id]["received_indeces"][item.index] then
+            if profile.received_indeces[item.index] then
                 item_id = 0
             end
 
@@ -1430,6 +1454,11 @@ function APConnect()
                             deck = deck_name
                         }
                     end
+                end
+
+                -- A reconnect must not reapply historical traps or temporary rewards.
+                if (item_id >= 310 and item_id < 340) or (item_id >= 400 and item_id <= 519) then
+                    profile.received_indeces[item.index] = true
                 end
 
                 -- spectral gimmick

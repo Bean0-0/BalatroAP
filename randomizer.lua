@@ -65,7 +65,6 @@ G.AP.prepare_dll()
 local isInProfileTabCreation = false
 local isInRunInfoTabCreation = false
 local isInProfileOptionCreation = false
-local unloadAPProfile = false
 local ap_profile_delete = false
 local standard_deck = nil
 
@@ -161,7 +160,7 @@ end
 G.FUNCS.APDisconnect = function(sanity_check)
     G.APClient = nil
     collectgarbage("collect")
-    unloadAPProfile = true
+    G.AP.item_receipts = nil
     standard_deck = nil
 	G.E_MANAGER.queues.ap_hints = nil
 	G.AP.GameObjectInit = false
@@ -509,25 +508,15 @@ end
 
 local game_load_profileRef = Game.load_profile
 function Game:load_profile(_profile)
-	-- print(tostring(_profile).." "..tostring(isAPProfileLoaded()).." "..tostring(G.AP.GameObjectInit))
-    if unloadAPProfile then
-        _profile = _profile == G.AP.profile_Id and 1 or _profile
-        unloadAPProfile = false
-    end
     ap_profile_delete = false
-
     G.AP.create_ap_profile()
-	
-	if _profile ~= G.AP.profile_Id then
-		local game_load_profile = game_load_profileRef(self, _profile)
-	elseif _profile == G.AP.profile_Id and not G.AP.GameObjectInit then
-		G.SETTINGS.profile = _profile
-		G.AP.load_profile()
-	elseif _profile == G.AP.profile_Id and G.AP.GameObjectInit then
-		G.SETTINGS.profile = G.AP.profile_Id
-	end
-	
-    return game_load_profile
+
+    -- A failed connection must not redirect the next successful login.
+    if _profile == G.AP.profile_Id and not G.APClient then _profile = 1 end
+    if _profile ~= G.AP.profile_Id then return game_load_profileRef(self, _profile) end
+
+    G.SETTINGS.profile = _profile
+    if not G.AP.GameObjectInit then G.AP.load_profile() end
 end
 
 local back_initRef = Back.init
@@ -600,38 +589,23 @@ function Game:init_item_prototypes()
             G.localization.descriptions.Back[k] = v
         end
 		
-		--safeguard bcos crashes on seed mismatch
-		G.PROFILES[G.AP.profile_Id]["jokers"] = G.PROFILES[G.AP.profile_Id]["jokers"] or {}
-		G.PROFILES[G.AP.profile_Id]["backs"] = G.PROFILES[G.AP.profile_Id]["backs"] or {}
-		G.PROFILES[G.AP.profile_Id]["vouchers"] = G.PROFILES[G.AP.profile_Id]["vouchers"] or {}
-		G.PROFILES[G.AP.profile_Id]["packs"] = G.PROFILES[G.AP.profile_Id]["packs"] or {}
-		G.PROFILES[G.AP.profile_Id]["consumables"] = G.PROFILES[G.AP.profile_Id]["consumables"] or {}
-		
-        for k, v in pairs(G.AP.JokerQueue) do
-            G.PROFILES[G.AP.profile_Id]["jokers"][k] = true
+        local profile = G.FUNCS.set_up_APProfile()
+        local function apply_queue(queue, inventory)
+            for key, index in pairs(queue) do
+                inventory[key] = true
+                profile.received_indeces[index] = true
+            end
         end
+        apply_queue(G.AP.BackQueue, profile.backs)
+        apply_queue(G.AP.JokerQueue, profile.jokers)
+        apply_queue(G.AP.VoucherQueue, profile.vouchers)
+        apply_queue(G.AP.PackQueue, profile.packs)
+        apply_queue(G.AP.ConsumableQueue, profile.consumables)
 
-        local profile = G.PROFILES[G.AP.profile_Id]
-        for key, index in pairs(G.AP.BackQueue) do
-            profile.backs[key] = true
-            profile.received_indeces[index] = true
-        end
         -- Balatro needs a Back even while waiting for the first item.
         standard_deck = G.AP.default_deck() or G.AP.slot_data.included_decks[1]
         if profile.MEMORY and G.P_CENTERS[standard_deck] then
             profile.MEMORY.deck = G.P_CENTERS[standard_deck].name
-        end
-
-        for k, v in pairs(G.AP.VoucherQueue) do
-            G.PROFILES[G.AP.profile_Id]["vouchers"][k] = true
-        end
-
-        for k, v in pairs(G.AP.PackQueue) do
-            G.PROFILES[G.AP.profile_Id]["packs"][k] = true
-        end
-
-        for k, v in pairs(G.AP.ConsumableQueue) do
-            G.PROFILES[G.AP.profile_Id]["consumables"][k] = true
         end
 
         self.P_LOCKED = {}
@@ -2610,22 +2584,20 @@ end
 -- gets called after connection has been established
 
 G.FUNCS.set_up_APProfile = function()
-
-    G.AP.log("set_up_APProfile called")
-
-    G.PROFILES[G.AP.profile_Id]["received_indeces"] = {}
-    G.PROFILES[G.AP.profile_Id]["jokers"] = {}
-    G.PROFILES[G.AP.profile_Id]["backs"] = {}
-    G.PROFILES[G.AP.profile_Id]["vouchers"] = {}
-    G.PROFILES[G.AP.profile_Id]["packs"] = {}
-    G.PROFILES[G.AP.profile_Id]["consumables"] = {}
-
-    G.PROFILES[G.AP.profile_Id]["bonusdiscards"] = 0
-    G.PROFILES[G.AP.profile_Id]["bonusstartingmoney"] = 0
-    G.PROFILES[G.AP.profile_Id]["bonushands"] = 0
-    G.PROFILES[G.AP.profile_Id]["maxinterest"] = 0
-    G.PROFILES[G.AP.profile_Id]["bonusjoker"] = 0
-    G.PROFILES[G.AP.profile_Id]["bonusconsumable"] = 0
+    local profile = G.PROFILES[G.AP.profile_Id] or {}
+    G.PROFILES[G.AP.profile_Id] = profile
+    -- Balatro replaces the profile during a queued load. Retain receipts for
+    -- this slot even if packets arrived before the load event.
+    G.AP.item_receipts = G.AP.item_receipts or profile.received_indeces or {}
+    profile.received_indeces = G.AP.item_receipts
+    for _, field in ipairs({'jokers', 'backs', 'vouchers', 'packs', 'consumables'}) do
+        profile[field] = profile[field] or {}
+    end
+    for _, field in ipairs({'bonusdiscards', 'bonusstartingmoney', 'bonushands', 'bonushandsize',
+        'maxinterest', 'bonusjoker', 'bonusconsumable'}) do
+        profile[field] = profile[field] or 0
+    end
+    return profile
 end
 
 -- prevent some debuffed jokers from working
